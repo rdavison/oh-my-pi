@@ -5,12 +5,12 @@
  * live, and withdraw the registry endpoint (not merely die behind liveness
  * filtering) on the normal stdin-EOF exit path.
  *
- * Each assertion maps to one rpc-mode wiring call; removing any of
- * `collabController.autoStart()` / `startupComplete()` / the `shutdown()` in
- * `disposeAndExit` fails this test.
- * The worker is a separate process over real loopback sockets, so fake timers
- * cannot drive it: every wait polls the worker's own observable signals
- * (registry entries, guest frames, process exit) on the platform clock.
+ * Each wiring call is guarded by its own observable: removing
+ * `collabController.autoStart()` fails the registry-publication wait,
+ * removing `startupComplete()` fails the guest-readiness probe (the gated
+ * `resume` refusal never lifts), and removing the `shutdown()` in
+ * `disposeAndExit` fails the goodbye-frame assertion (guests get a bare
+ * socket kill with no `bye`).
  */
 import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
@@ -133,11 +133,29 @@ describe("headless collab RPC wiring", () => {
 				}
 			}
 			expect(opened).toBe(true);
-			socket.close();
 
 			// Wiring call 3 — shutdown on the normal exit path: stdin EOF runs
-			// disposeAndExit, whose collab withdrawal removes the endpoint file.
+			// disposeAndExit, whose collab shutdown drains a goodbye to connected
+			// guests before the socket dies, then withdraws the registry endpoint.
+			// Removing the call leaves the guests a bare socket kill: no bye frame.
 			proc.stdin.end();
+
+			// Residual replies from the readiness probe (error frames) may still
+			// be queued; the room's goodbye is the frame that matters.
+			let farewell: CollabFrame | undefined;
+			for (let i = 0; i < 20; i++) {
+				const frame = await Promise.race([
+					nextFrame(),
+					Bun.sleep(30_000).then((): CollabFrame | undefined => undefined),
+				]);
+				if (frame === undefined) break;
+				if (frame.t !== "error") {
+					farewell = frame;
+					break;
+				}
+			}
+			expect(farewell?.t).toBe("bye");
+			socket.close();
 			await Promise.race([
 				proc.exited,
 				Bun.sleep(60_000).then(() => {

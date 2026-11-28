@@ -5,7 +5,8 @@
  *
  * Prints `COLLAB-RELAY <port>` and `COLLAB-SESSION <sessionId>` to stderr
  * (stdout is the RPC protocol channel), then runs until stdin closes; EOF
- * takes the normal dispose path, which must withdraw the collab room.
+ * takes the normal dispose path, whose collab shutdown says goodbye to
+ * connected guests and withdraws the room from the registry.
  * Model requests are forbidden: no prompt is ever dispatched.
  */
 import * as path from "node:path";

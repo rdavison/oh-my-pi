@@ -106,6 +106,7 @@ import { RpcOutputWriter, streamDeltaOf } from "./rpc-output";
 import { CollabController } from "../../collab/controller";
 import { HeadlessCollabContext, raceCollabGuestUi } from "../../collab/headless-context";
 import type { CollabHost } from "../../collab/host";
+import type { CollabUiRequestDraft } from "@oh-my-pi/pi-wire";
 import { toWireSelectOptions } from "../controllers/extension-ui-controller";
 import {
 	RpcExtensionUserMessageTracker,
@@ -1658,12 +1659,41 @@ export function registerRpcPersistenceSurface(
 	};
 }
 
+/**
+ * The guest-visible select draft for a headless dialog: the TUI's full
+ * multi-select surface (marker, checked indices, markable count, help text),
+ * so `ask`'s checkbox dialogs keep their state in a headless room instead of
+ * degrading to a plain radio list.
+ */
+export function rpcCollabSelectDraft(
+	title: string,
+	options: ExtensionUISelectItem[],
+	dialogOptions?: ExtensionUIDialogOptions,
+): CollabUiRequestDraft {
+	return {
+		kind: "select",
+		title,
+		options: toWireSelectOptions(options),
+		initialIndex: dialogOptions?.initialIndex,
+		selectionMarker: dialogOptions?.selectionMarker,
+		checkedIndices: dialogOptions?.checkedIndices ? [...dialogOptions.checkedIndices] : undefined,
+		markableCount: dialogOptions?.markableCount,
+		helpText: dialogOptions?.helpText,
+	};
+}
+
 /** Startup options for {@link runRpcMode}. */
 export interface RpcModeOptions {
 	/** `--mode rpc-ui`: route tool UI (e.g. ask) over the protocol, independently of headless extensions. */
 	setToolUIContext?: (uiContext: ExtensionUIContext, hasUI: boolean) => void;
 	/** `--no-ui`: extensions run with `hasUI=false` and no UI frames; tool UI and host-issued login are unaffected. */
 	headless?: boolean;
+	/**
+	 * Root-scoped bus carrying this session tree's `task:subagent:*` frames. An
+	 * embedder that omits it still gets a collab room with the agents list and
+	 * every session event/entry — but no `bus` frames, so guests see no live
+	 * subagent lifecycle/progress mirroring.
+	 */
 	subagentEventBus?: EventBus;
 	input?: ReadableStream<Uint8Array>;
 	/** Builds `live_start` sessions; defaults to the real {@link LiveSessionController}. */
@@ -1849,7 +1879,7 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		): Promise<string | undefined> {
 			return raceCollabGuestUi(
 				this.collabHostSource(),
-				{ kind: "select", title, options: toWireSelectOptions(options), initialIndex: dialogOptions?.initialIndex },
+				rpcCollabSelectDraft(title, options, dialogOptions),
 				dialogOptions?.signal,
 				signal => requestRpcSelect(this.pendingRequests, this.output, title, options, { ...dialogOptions, signal }),
 			);
