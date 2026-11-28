@@ -103,6 +103,10 @@ import { DEFAULT_MODEL_PICKER_LIMIT, RpcModelPicker } from "./rpc-model-picker";
 import { RpcDictationBridge, type RpcDictationControllerFactory } from "./rpc-dictation";
 import { RpcLiveBridge, type RpcLiveSessionFactory } from "./rpc-live";
 import { RpcOutputWriter, streamDeltaOf } from "./rpc-output";
+import { CollabController } from "../../collab/controller";
+import { HeadlessCollabContext, raceCollabGuestUi } from "../../collab/headless-context";
+import type { CollabHost } from "../../collab/host";
+import { toWireSelectOptions } from "../controllers/extension-ui-controller";
 import {
 	RpcExtensionUserMessageTracker,
 	RpcPromptResults,
@@ -1813,6 +1817,8 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		readonly supportsEditor = true;
 		/** Set by `set_ask_dialog`; extension ask dialogs use select/editor until the host opts in. */
 		askDialogEnabled = false;
+		/** The live collab room's host, when RPC mode auto-starts one; set after construction. */
+		collabHostSource: () => CollabHost | undefined = () => undefined;
 
 		constructor(
 			private pendingRequests: Map<string, PendingExtensionRequest>,
@@ -1841,7 +1847,12 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			options: ExtensionUISelectItem[],
 			dialogOptions?: ExtensionUIDialogOptions,
 		): Promise<string | undefined> {
-			return requestRpcSelect(this.pendingRequests, this.output, title, options, dialogOptions);
+			return raceCollabGuestUi(
+				this.collabHostSource(),
+				{ kind: "select", title, options: toWireSelectOptions(options), initialIndex: dialogOptions?.initialIndex },
+				dialogOptions?.signal,
+				signal => requestRpcSelect(this.pendingRequests, this.output, title, options, { ...dialogOptions, signal }),
+			);
 		}
 
 		confirm(title: string, message: string, dialogOptions?: ExtensionUIDialogOptions): Promise<boolean> {
@@ -1979,7 +1990,13 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			dialogOptions?: ExtensionUIDialogOptions,
 			editorOptions?: { promptStyle?: boolean },
 		): Promise<string | undefined> {
-			return requestRpcEditor(this.pendingRequests, this.output, title, prefill, dialogOptions, editorOptions);
+			return raceCollabGuestUi(
+				this.collabHostSource(),
+				{ kind: "editor", title, prefill },
+				dialogOptions?.signal,
+				signal =>
+					requestRpcEditor(this.pendingRequests, this.output, title, prefill, { ...dialogOptions, signal }, editorOptions),
+			);
 		}
 
 		addAutocompleteProvider(): void {
@@ -2018,6 +2035,20 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 	// correct waiting promise regardless of which code path created the request.
 	const rpcUiContext = new RpcExtensionUIContext(pendingExtensionRequests, output);
 	setToolUIContext?.(rpcUiContext, true);
+	// Host the session over collab when `collab.autoStart` asks for it, before
+	// extension hooks run: a dialog raised by a `session_start` hook is then
+	// retained for the first writer that joins. RPC workers are the long-lived
+	// headless session owners (dashboards, daemon-spawned agents); one-shot
+	// print runs never reach this path and never host.
+	const collabContext = new HeadlessCollabContext({
+		session,
+		sessionManager: session.sessionManager,
+		settings: session.settings,
+		subagentEventBus,
+	});
+	const collabController = new CollabController(collabContext);
+	rpcUiContext.collabHostSource = () => collabContext.collabHost;
+	collabController.autoStart();
 	const setAskDialog = (command: RpcCommand & { type: "set_ask_dialog" }): RpcResponse => {
 		rpcUiContext.askDialogEnabled = command.enabled === true;
 		return success(command.id, "set_ask_dialog", { enabled: rpcUiContext.askDialogEnabled });
@@ -2135,6 +2166,11 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 			// Close the realtime call (microphone, socket) before the session it delegates into.
 			dictationBridge.dispose();
 			await liveBridge.stop();
+			// Withdraw the collab room before the session goes: goodbye drains, the
+			// registry entry disappears, and no guest reaches a disposing session.
+			await collabController.shutdown("rpc mode exiting").catch(err => {
+				logger.warn("Failed to stop collaboration before exit", { error: String(err) });
+			});
 			await session.dispose();
 			// Releasing the session's leases starts private unit shutdown, but
 			// process.exit() cannot await the host's registered exit callback.
@@ -2173,6 +2209,9 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 		void emitAvailableCommandsUpdate();
 	});
 	await emitAvailableCommandsUpdate();
+	// The command loop is live: from now on collab guests may prompt, interrupt,
+	// and command agents — mirroring the TUI's startup-complete gate.
+	collabController.startupComplete();
 
 	const inputGate = new RpcUserInputGate();
 	// A pre-clear hook or queued admission can finish *during* reset (e.g. while session_clear

@@ -139,7 +139,7 @@ function linkedSignal(parent: AbortSignal | undefined, controller: AbortControll
 	return parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
 }
 
-function toWireSelectOptions(options: ExtensionUISelectItem[]): CollabUiSelectItem[] {
+export function toWireSelectOptions(options: ExtensionUISelectItem[]): CollabUiSelectItem[] {
 	return options.map(option =>
 		typeof option === "string"
 			? option
