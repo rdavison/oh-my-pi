@@ -21,7 +21,7 @@ import type {
 	AgentEvent as WireAgentEvent,
 	SessionEntry as WireSessionEntry,
 } from "@oh-my-pi/pi-wire";
-import type { InteractiveModeContext } from "../modes/types";
+import type { CollabHostContext } from "./context";
 import { AgentLifecycleManager } from "../registry/agent-lifecycle";
 import { type AgentRef, AgentRegistry } from "../registry/agent-registry";
 import type { AgentSessionEvent } from "../session/agent-session";
@@ -259,7 +259,7 @@ export class CollabRelayUnavailableError extends Error {
 }
 
 export class CollabHost {
-	#ctx: InteractiveModeContext;
+	#ctx: CollabHostContext;
 	#socket: CollabSocket | null = null;
 	#link = "";
 	#webLink = "";
@@ -315,7 +315,7 @@ export class CollabHost {
 	/** Bumped on every `message_start`; keys a streaming message's superseding updates. */
 	#messageSeq = 0;
 
-	constructor(ctx: InteractiveModeContext, options: CollabHostOptions = {}) {
+	constructor(ctx: CollabHostContext, options: CollabHostOptions = {}) {
 		this.#ctx = ctx;
 		this.#instanceId = options.instanceId ?? randomBytes(8).toString("hex");
 		this.#generation = options.generation ?? 1;
@@ -743,7 +743,7 @@ export class CollabHost {
 		this.#peers.clear();
 		this.#socket?.close();
 		this.#socket = null;
-		this.#ctx.statusLine.setCollabStatus(null);
+		this.#ctx.setCollabStatus(null);
 		// A publication still being created when the room ended is withdrawn
 		// before stop() resolves: a successor room reuses this instance
 		// endpoint, and this room's late cleanup must never unlink the winner.
@@ -1392,9 +1392,9 @@ export class CollabHost {
 
 	#buildState(): CollabSessionState {
 		const session = this.#ctx.session;
-		// Context numbers come from the status line's facts so guests render exactly
-		// the same anchored, provider-real count the host's own status line shows.
-		const context = this.#ctx.statusLine.facts().context;
+		// Context numbers come from the owning mode's status surface so guests
+		// render the same anchored count the host's own footer shows.
+		const context = this.#ctx.contextUsage();
 		return {
 			isStreaming: session.isStreaming,
 			isAborting: session.isAborting,
@@ -1563,6 +1563,6 @@ export class CollabHost {
 	}
 
 	#updateStatusSegment(): void {
-		this.#ctx.statusLine.setCollabStatus({ role: "host", participantCount: this.#peers.size + 1 });
+		this.#ctx.setCollabStatus({ role: "host", participantCount: this.#peers.size + 1 });
 	}
 }

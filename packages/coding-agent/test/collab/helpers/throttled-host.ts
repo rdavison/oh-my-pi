@@ -8,7 +8,7 @@
  * moves again by zeroing the field.
  */
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { InteractiveModeContext } from "@oh-my-pi/pi-coding-agent/modes/types";
+import type { CollabHostContext } from "@oh-my-pi/pi-coding-agent/collab/context";
 import { unpackEnvelope } from "@oh-my-pi/pi-coding-agent/collab/protocol";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import type { FakeWebSocket, InMemoryRelay } from "./in-memory-relay";
@@ -44,7 +44,7 @@ export interface HostObservations {
 	participantCounts: number[];
 }
 
-export function makeHostContext(snapshot: Snapshot, seen: HostObservations): InteractiveModeContext {
+export function makeHostContext(snapshot: Snapshot, seen: HostObservations): CollabHostContext {
 	// AgentSession#emit dispatches listeners synchronously, and CollabHost's own
 	// subscription mirrors `notice` events to guests as broadcast frames. Model
 	// that here, or a host-level test never exercises the mirror.
@@ -82,15 +82,13 @@ export function makeHostContext(snapshot: Snapshot, seen: HostObservations): Int
 			abort: () => Promise.resolve(),
 		},
 		eventBus: undefined,
-		statusLine: {
-			setCollabStatus: (status: { participantCount: number } | null) => {
-				if (status) seen.participantCounts.push(status.participantCount);
-			},
-			facts: () => ({ context: { tokens: 0, window: 0, percent: null } }),
+		setCollabStatus: (status: { participantCount: number } | null) => {
+			if (status) seen.participantCounts.push(status.participantCount);
 		},
+		contextUsage: () => ({ tokens: 0, window: 0 }),
 		showStatus: () => {},
 		collabHost: undefined,
-	} as unknown as InteractiveModeContext;
+	} as unknown as CollabHostContext;
 }
 
 export interface RelayProbe {

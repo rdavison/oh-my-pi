@@ -13,7 +13,7 @@
 import { randomBytes } from "node:crypto";
 import { logger } from "@oh-my-pi/pi-utils";
 import { sanitizeDisplayLine } from "../extensibility/inventory/display-text";
-import type { InteractiveModeContext } from "../modes/types";
+import type { CollabHostContext } from "./context";
 import { TRUNCATE_LENGTHS } from "../utils/render-utils";
 import { truncateToWidth } from "../utils/text-width";
 import { CollabHost, CollabHostStoppedError, CollabRelayUnavailableError } from "./host";
@@ -43,7 +43,7 @@ export interface CollabStartOptions {
 
 export class CollabController {
 	readonly instanceId: string;
-	#ctx: InteractiveModeContext;
+	#ctx: CollabHostContext;
 	#generation = 0;
 	#host: CollabHost | undefined;
 	/** Serializes stop/start sequences so a rotation never interleaves with another. */
@@ -65,7 +65,7 @@ export class CollabController {
 	#lastRelaunchCauseAt: number | undefined;
 	#relaunchTimer: Timer | undefined;
 
-	constructor(ctx: InteractiveModeContext) {
+	constructor(ctx: CollabHostContext) {
 		this.#ctx = ctx;
 		// 64 random bits: unique per process on one machine, short enough for `omp collab link <id>` and socket paths.
 		this.instanceId = randomBytes(8).toString("hex");

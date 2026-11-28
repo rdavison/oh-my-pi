@@ -44,6 +44,7 @@ import chalk from "@oh-my-pi/pi-utils/chalk";
 
 import { requestSupervisedRestart } from "../cli/restart-supervisor";
 import type { CollabGuestLink } from "../collab/guest";
+import { interactiveCollabContext } from "../collab/context";
 import { CollabController } from "../collab/controller";
 import type { CollabHost } from "../collab/host";
 import {
@@ -1869,7 +1870,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		// Through the setter: the blocks read the synced signal, and its effective value needs the view session.
 		this.hideThinkingBlock = cfgHideThinkingBlock.get(settings);
 		this.#inputController = new InputController(this);
-		this.collabController = new CollabController(this);
+		this.collabController = new CollabController(interactiveCollabContext(this));
 		this.session.setPromptDropped?.(prompt => this.restoreDroppedPrompt(prompt));
 		this.#observerRegistry = new SessionObserverRegistry();
 		this.session.attachSubagentObservers(this.#observerRegistry);
