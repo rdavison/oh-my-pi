@@ -79,9 +79,13 @@ export async function raceCollabGuestUi(
 	if (!host) return local(signal);
 	const localAbort = new AbortController();
 	const remoteAbort = new AbortController();
-	const remote = host.requestGuestUi(draft, signal ? AbortSignal.any([signal, remoteAbort.signal]) : remoteAbort.signal, {
-		retainOnReconnect: true,
-	});
+	const remote = host.requestGuestUi(
+		draft,
+		signal ? AbortSignal.any([signal, remoteAbort.signal]) : remoteAbort.signal,
+		{
+			retainOnReconnect: true,
+		},
+	);
 	if (!remote) return local(signal);
 	type Winner = { source: "local" | "guest"; value: string | undefined };
 	const localWinner = local(signal ? AbortSignal.any([signal, localAbort.signal]) : localAbort.signal).then(

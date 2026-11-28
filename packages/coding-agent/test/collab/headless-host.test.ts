@@ -124,7 +124,6 @@ let configRootSpy: Mock<typeof utils.getConfigRootDir>;
 let publishSpy: Mock<typeof registry.publishCollabHost>;
 let sockets: FakeWebSocket[] = [];
 
-
 beforeEach(async () => {
 	tmp = await fs.mkdtemp(path.join(os.tmpdir(), "omp-collabheadless-"));
 	utils.setAgentDir(path.join(tmp, "agent"));
@@ -152,7 +151,6 @@ afterEach(async () => {
 	utils.__resetDirsFromEnvForTests();
 	await fs.rm(tmp, { recursive: true, force: true });
 });
-
 
 describe("headless collab hosting", () => {
 	it("auto-starts per collab.autoStart, publishes to the registry, and forwards a writer's prompt", async () => {
@@ -222,6 +220,32 @@ describe("headless collab hosting", () => {
 			// A late second answer from another writer cannot change the settled ask.
 			const late = await guest.nextFrame();
 			expect(late.t).toBe("ui-request-end");
+		} finally {
+			guest.socket.close();
+			await controller.shutdown("test done");
+		}
+	});
+
+	it("leaves the local answer standing when the room ends mid-ask", async () => {
+		const { context, controller } = makeHeadlessHarness("control");
+		controller.autoStart();
+		await controller.idle();
+		const host = context.collabHost!;
+		const frames: CollabFrame[] = [];
+		const guest = await joinWriter(host, frames);
+		try {
+			const localAnswer = Promise.withResolvers<string | undefined>();
+			const ask = raceCollabGuestUi(
+				host,
+				{ kind: "select", title: "Deploy to production?", options: ["Yes", "No"] },
+				undefined,
+				() => localAnswer.promise,
+			);
+			// The room ends while the ask is pending: the guest path settles
+			// unavailable, and the local (RPC client) answer must win by default.
+			await controller.stop("room ended");
+			localAnswer.resolve("No");
+			expect(await ask).toBe("No");
 		} finally {
 			guest.socket.close();
 			await controller.shutdown("test done");

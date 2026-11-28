@@ -1995,7 +1995,14 @@ export async function runRpcMode(session: AgentSession, options: RpcModeOptions 
 				{ kind: "editor", title, prefill },
 				dialogOptions?.signal,
 				signal =>
-					requestRpcEditor(this.pendingRequests, this.output, title, prefill, { ...dialogOptions, signal }, editorOptions),
+					requestRpcEditor(
+						this.pendingRequests,
+						this.output,
+						title,
+						prefill,
+						{ ...dialogOptions, signal },
+						editorOptions,
+					),
 			);
 		}
 
