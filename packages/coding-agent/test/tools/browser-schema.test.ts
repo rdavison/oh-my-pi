@@ -127,6 +127,76 @@ describe("browser prelude", () => {
 		expect(actualWaitMs).toBe(299_000);
 	});
 
+	it("dispatches browser.workspace calls through the host", async () => {
+		const calls: unknown[] = [];
+		const context = createContext({
+			__omp_log__: () => {},
+			__omp_prelude__: async (name: string, parameters: unknown) => {
+				calls.push({ name, parameters });
+				const action = parameters && typeof parameters === "object" ? Reflect.get(parameters, "workspace_op") : undefined;
+				return {
+					text: "",
+					details: {
+						value:
+							action === "list"
+								? { workspaces: [{ name: "frontend" }] }
+								: { name: "frontend", tabId: "t-new", desired: { windows: [] }, observed: null, missing: [] },
+					},
+				};
+			},
+		});
+		runInContext(createBrowserPrelude(makeSession()).javascript, context);
+		const browser = runInContext("browser", context);
+		expect(await browser.workspaces()).toEqual([{ name: "frontend" }]);
+		const workspace = browser.workspace("frontend");
+		await workspace.get();
+		await workspace.open("localhost:3000", { window: "main", active: false });
+		await workspace.nav("t1", "http://localhost:3000/settings");
+		await workspace.focus("t1");
+		await workspace.close("t1");
+		await workspace.sync({ windows: [] }, { prune: true });
+		expect(calls).toEqual([
+			{ name: "browser", parameters: { action: "workspace", workspace_op: "list" } },
+			{ name: "browser", parameters: { action: "workspace", workspace: "frontend", workspace_op: "get" } },
+			{
+				name: "browser",
+				parameters: {
+					action: "workspace",
+					workspace: "frontend",
+					workspace_op: "open",
+					url: "localhost:3000",
+					workspace_window: "main",
+					workspace_active: false,
+				},
+			},
+			{
+				name: "browser",
+				parameters: {
+					action: "workspace",
+					workspace: "frontend",
+					workspace_op: "nav",
+					tab: "t1",
+					url: "http://localhost:3000/settings",
+				},
+			},
+			{ name: "browser", parameters: { action: "workspace", workspace: "frontend", workspace_op: "focus", tab: "t1" } },
+			{
+				name: "browser",
+				parameters: { action: "workspace", workspace: "frontend", workspace_op: "close", tab: "t1" },
+			},
+			{
+				name: "browser",
+				parameters: {
+					action: "workspace",
+					workspace: "frontend",
+					workspace_op: "sync",
+					state: { windows: [] },
+					prune: true,
+				},
+			},
+		]);
+	});
+
 	it("owns actions and exposes tab handles instead of browser.run", async () => {
 		const calls: unknown[] = [];
 		const displayed: unknown[] = [];

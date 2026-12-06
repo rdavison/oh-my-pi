@@ -30,6 +30,7 @@ import { redactUrlForLog } from "../../../utils/redact-url";
 import { DOWNLOAD_ARM_GRACE_MS, DownloadAttributor, type DownloadOwner } from "./download-attribution";
 import { readRelayInstalls } from "./installs";
 import { listPanelPastSessions } from "./panel-sessions";
+import type { WorkspaceBrowser, WorkspaceColor, WorkspaceGroupView, WorkspaceTabView } from "./workspaces";
 import type {
 	ExtToRelayMessage,
 	HiddenFrame,
@@ -374,6 +375,25 @@ class TabState {
 /** The refusal a user's Cancel on Chrome's debugging bar sets; nothing but a navigation lifts it. */
 const USER_CANCEL_REFUSAL = "the user cancelled Chrome's debugging bar";
 
+/** One tab snapshot from an extension workspace RPC, checked field by field because it came off a socket. */
+function workspaceTabSnapshot(value: unknown): TabSnapshot | undefined {
+	if (!isRecord(value)) return undefined;
+	const { tabId, url, windowId } = value;
+	if (typeof tabId !== "number" || typeof url !== "string" || typeof windowId !== "number") return undefined;
+	return {
+		tabId,
+		url,
+		title: typeof value.title === "string" ? value.title : "",
+		active: value.active === true,
+		discarded: value.discarded === true,
+		windowId,
+		pinned: value.pinned === true,
+		groupId: typeof value.groupId === "number" ? value.groupId : -1,
+		...(typeof value.status === "string" ? { status: value.status } : {}),
+		...(typeof value.openerTabId === "number" ? { openerTabId: value.openerTabId } : {}),
+	};
+}
+
 /** URLs `chrome.debugger` cannot attach to; hidden from downstream discovery entirely. */
 const INELIGIBLE_URL = /^(chrome|devtools|edge|view-source|chrome-extension|chrome-untrusted|chrome-search):/i;
 
@@ -549,7 +569,7 @@ export interface FrontApp {
  * relay extension. One instance per relay server; all state lives here so an
  * extension service-worker restart only has to re-handshake.
  */
-export class RelayBridge {
+export class RelayBridge implements WorkspaceBrowser {
 	/** Tab registries keyed by `<instance code>:<chrome tabId>`; one namespace per browser instance. */
 	#tabs = new Map<string, TabState>();
 	#conns = new Map<number, CdpConnection>();
@@ -770,6 +790,173 @@ export class RelayBridge {
 			});
 		}
 		return out;
+	}
+
+	// ---- browser workspaces -------------------------------------------------
+
+	/** The Chrome instance a browser workspace drives: the one whose hello ran last. */
+	instanceId(): string | undefined {
+		return this.#lastHello()?.instanceId;
+	}
+
+	/** Every live tab of `instanceId`, whether grouped or not. */
+	tabs(instanceId: string): WorkspaceTabView[] {
+		const tabs: WorkspaceTabView[] = [];
+		for (const tab of this.#tabs.values()) {
+			if (tab.instanceId === instanceId) tabs.push(this.#workspaceTab(tab));
+		}
+		return tabs;
+	}
+
+	/** Chrome tab groups whose titles start with `titlePrefix`, with their member tabs. */
+	async groups(instanceId: string, titlePrefix: string): Promise<WorkspaceGroupView[]> {
+		const inst = this.#instance(instanceId);
+		const result = await this.#rpc({ op: "workspaceGroups", titlePrefix }, inst);
+		if (!isRecord(result) || !Array.isArray(result.groups)) return [];
+		const groups: WorkspaceGroupView[] = [];
+		for (const raw of result.groups) {
+			if (
+				!isRecord(raw) ||
+				typeof raw.groupId !== "number" ||
+				typeof raw.windowId !== "number" ||
+				typeof raw.title !== "string"
+			) {
+				continue;
+			}
+			const tabs: WorkspaceTabView[] = [];
+			for (const rawTab of Array.isArray(raw.tabs) ? raw.tabs : []) {
+				const snapshot = workspaceTabSnapshot(rawTab);
+				if (snapshot) tabs.push(this.#workspaceTabFromSnapshot(inst, snapshot));
+			}
+			groups.push({
+				groupId: raw.groupId,
+				windowId: raw.windowId,
+				title: raw.title,
+				color: typeof raw.color === "string" ? raw.color : "grey",
+				tabs,
+			});
+		}
+		return groups;
+	}
+
+	async createWindow(
+		instanceId: string,
+		url: string,
+		focused: boolean,
+	): Promise<{ windowId: number; tabs: WorkspaceTabView[] }> {
+		const inst = this.#instance(instanceId);
+		const result = await this.#rpc({ op: "createWindow", url, focused }, inst);
+		if (!isRecord(result) || typeof result.windowId !== "number" || !Array.isArray(result.tabs)) {
+			throw new Error("the relay extension returned an invalid window");
+		}
+		const tabs: WorkspaceTabView[] = [];
+		for (const raw of result.tabs) {
+			const snapshot = workspaceTabSnapshot(raw);
+			if (!snapshot) continue;
+			this.#onTabUpsert(snapshot, instanceId);
+			tabs.push(this.#workspaceTabFromSnapshot(inst, snapshot));
+		}
+		return { windowId: result.windowId, tabs };
+	}
+
+	async updateWindow(instanceId: string, windowId: number, options: { focused?: boolean }): Promise<void> {
+		await this.#rpc({ op: "updateWindow", windowId, ...options }, this.#instance(instanceId));
+	}
+
+	async closeWindow(instanceId: string, windowId: number): Promise<void> {
+		await this.#rpc({ op: "removeWindow", windowId }, this.#instance(instanceId));
+	}
+
+	async createTab(instanceId: string, windowId: number, url: string, active: boolean): Promise<WorkspaceTabView> {
+		const inst = this.#instance(instanceId);
+		const result = await this.#rpc({ op: "createTab", url, active, windowId }, inst);
+		const snapshot = isRecord(result) ? workspaceTabSnapshot(result.tab) : undefined;
+		if (!snapshot) throw new Error("the relay extension returned an invalid tab");
+		this.#onTabUpsert(snapshot, instanceId);
+		return this.#workspaceTabFromSnapshot(inst, snapshot);
+	}
+
+	async closeTab(tabKey: string): Promise<void> {
+		const tab = this.#tabs.get(tabKey);
+		if (!tab) return;
+		const inst = this.#instance(tab.instanceId);
+		await this.#rpc({ op: "ungroup", tabIds: [tab.tabId] }, inst).catch(() => undefined);
+		await this.#closeTab(tabKey, tab.tabId, inst);
+	}
+
+	async activateTab(tabKey: string): Promise<void> {
+		const tab = this.#tabs.get(tabKey);
+		if (!tab) throw new Error(`no workspace tab ${tabKey}`);
+		await this.#rpc({ op: "activateTab", tabId: tab.tabId }, this.#instance(tab.instanceId));
+	}
+
+	async navigateTab(tabKey: string, url: string): Promise<void> {
+		const tab = this.#tabs.get(tabKey);
+		if (!tab) throw new Error(`no workspace tab ${tabKey}`);
+		const result = await this.#rpc(
+			{ op: "navigateTab", tabId: tab.tabId, action: "goto", url, timeoutMs: RPC_TIMEOUT_MS },
+			this.#instance(tab.instanceId),
+		);
+		const snapshot = isRecord(result) ? workspaceTabSnapshot(result.tab) : undefined;
+		if (snapshot) this.#onTabUpsert(snapshot, tab.instanceId);
+	}
+
+	async groupTabs(instanceId: string, tabKeys: string[], title: string, color: WorkspaceColor): Promise<void> {
+		const inst = this.#instance(instanceId);
+		const tabs = tabKeys.flatMap(tabKey => {
+			const tab = this.#tabs.get(tabKey);
+			return tab && tab.instanceId === instanceId ? [tab] : [];
+		});
+		if (tabs.length === 0) return;
+		await this.#rpc({ op: "groupWorkspace", tabIds: tabs.map(tab => tab.tabId), title, color }, inst);
+		// A claimed workspace tab must stay in its group; the relay's own omp group never takes it.
+		for (const tab of tabs) tab.groupOptOut = true;
+	}
+
+	async ungroupTabs(instanceId: string, tabKeys: string[]): Promise<void> {
+		const inst = this.#instance(instanceId);
+		const tabIds = tabKeys.flatMap(tabKey => {
+			const tab = this.#tabs.get(tabKey);
+			return tab && tab.instanceId === instanceId ? [tab.tabId] : [];
+		});
+		if (tabIds.length > 0) await this.#rpc({ op: "ungroup", tabIds }, inst);
+	}
+
+	#instance(instanceId: string): ExtInstance {
+		const inst = this.#instances.get(instanceId);
+		if (!inst?.socket) throw new Error("the omp browser relay extension is not connected");
+		return inst;
+	}
+
+	#workspaceTab(tab: TabState): WorkspaceTabView {
+		return {
+			tabKey: tab.tabKey,
+			tabId: tab.tabId,
+			windowId: tab.windowId,
+			groupId: tab.groupId,
+			url: tab.url,
+			title: tab.title,
+			active: tab.active,
+			discarded: tab.discarded,
+			pinned: tab.pinned,
+		};
+	}
+
+	#workspaceTabFromSnapshot(inst: ExtInstance, snapshot: TabSnapshot): WorkspaceTabView {
+		const tabKey = tabKeyOf(inst.code, snapshot.tabId);
+		const live = this.#tabs.get(tabKey);
+		if (live) return this.#workspaceTab(live);
+		return {
+			tabKey,
+			tabId: snapshot.tabId,
+			windowId: snapshot.windowId,
+			groupId: snapshot.groupId,
+			url: snapshot.url,
+			title: snapshot.title,
+			active: snapshot.active,
+			discarded: snapshot.discarded,
+			pinned: snapshot.pinned,
+		};
 	}
 
 	// ---- extension lifecycle -------------------------------------------------

@@ -631,6 +631,65 @@ def _make_browser():
                 {"name": self._name, "kill": kill, "timeout": timeout},
             )
 
+    class _Workspace:
+        __slots__ = ("_name",)
+
+        def __init__(self, name):
+            self._name = name
+
+        def __repr__(self):
+            return f"<workspace {self._name!r}>"
+
+        async def _call(self, operation, options=None, quiet=False):
+            return await _invoke(
+                "workspace",
+                {"workspace": self._name, "workspace_op": operation, **(options or {})},
+                quiet=quiet,
+            )
+
+        async def get(self):
+            """Read this workspace's desired state and the Chrome windows currently open for it."""
+            return (await self._call("get", quiet=True)).get("value")
+
+        async def sync(self, state=None, *, prune=None):
+            """Apply `state` (or the stored file), creating missing tabs and grouping them."""
+            options = {"prune": prune}
+            if state is not None:
+                options["state"] = state
+            return (await self._call("sync", options)).get("value")
+
+        async def open(self, url, *, window=None, active=None):
+            """Add one tab to this workspace and return the workspace snapshot with its `tabId`."""
+            if not isinstance(url, str) or not url:
+                raise TypeError("workspace.open() expects a URL")
+            return (
+                await self._call(
+                    "open", {"url": url, "workspace_window": window, "workspace_active": active}
+                )
+            ).get("value")
+
+        async def nav(self, tab, url):
+            """Change one desired tab's URL and navigate its Chrome tab when open."""
+            if not isinstance(tab, str) or not tab:
+                raise TypeError("workspace.nav() expects a tab id")
+            if not isinstance(url, str) or not url:
+                raise TypeError("workspace.nav() expects a URL")
+            return (await self._call("nav", {"tab": tab, "url": url})).get("value")
+
+        async def focus(self, tab=None):
+            """Bring one workspace tab, or its active tab, to the front."""
+            if tab is not None and (not isinstance(tab, str) or not tab):
+                raise TypeError("workspace.focus() expects a tab id")
+            return (await self._call("focus", {} if tab is None else {"tab": tab})).get("value")
+
+        async def close(self, tab=None, *, all=None):
+            """Remove one tab, or every tab with all=True, from this workspace and Chrome."""
+            if tab is not None and (not isinstance(tab, str) or not tab):
+                raise TypeError("workspace.close() expects a tab id")
+            if tab is None and all is not True:
+                raise TypeError("workspace.close() expects a tab id or all=True")
+            return (await self._call("close", {"tab": tab, "all": all})).get("value")
+
     class _Browser:
         __slots__ = ()
 
@@ -726,6 +785,17 @@ def _make_browser():
             details = await _invoke("allowDownloads", {"origin": origin})
             value = details.get("value")
             return value if isinstance(value, list) else []
+
+        async def workspaces(self):
+            """List browser workspaces stored by the omp relay."""
+            details = await _invoke("workspace", {"workspace_op": "list"}, quiet=True)
+            value = details.get("value")
+            workspaces = value.get("workspaces") if isinstance(value, dict) else None
+            return workspaces if isinstance(workspaces, list) else []
+
+        def workspace(self, name):
+            """Return a handle for one browser workspace, rendered by real Chrome."""
+            return _Workspace(_require_name(name, "browser.workspace()"))
 
         async def close(self, *, name=None, all=None, kill=None, timeout=None):
             """Close one or all managed browser tabs."""

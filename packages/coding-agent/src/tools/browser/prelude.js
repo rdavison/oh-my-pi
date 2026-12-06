@@ -538,6 +538,62 @@
 			const details = await invoke("allowDownloads", { origin });
 			return Array.isArray(details.value) ? details.value : [];
 		},
+		async workspaces() {
+			const details = await invoke("workspace", { workspace_op: "list" }, true);
+			return details.value && Array.isArray(details.value.workspaces) ? details.value.workspaces : [];
+		},
+		workspace(name) {
+			if (typeof name !== "string" || name.length === 0) {
+				throw new TypeError("browser.workspace() expects a workspace name");
+			}
+			const call = async (operation, parameters = {}, quiet = false) => {
+				const details = await invoke("workspace", { workspace: name, workspace_op: operation, ...parameters }, quiet);
+				return details.value;
+			};
+			const workspace = {};
+			Object.defineProperty(workspace, "name", { value: name, enumerable: true });
+			workspace.toString = () => `<workspace ${name}>`;
+			Object.defineProperty(workspace, inspectCustom, { value: workspace.toString });
+			workspace.get = () => call("get", {}, true);
+			workspace.sync = async (state, options) => {
+				const opts = validateOptions("workspace.sync", options);
+				return await call("sync", {
+					...(state === undefined ? {} : { state }),
+					prune: opts.prune === true,
+				});
+			};
+			workspace.open = async (url, options) => {
+				if (typeof url !== "string" || url.length === 0) {
+					throw new TypeError("workspace.open() expects a URL");
+				}
+				const opts = validateOptions("workspace.open", options);
+				return await call("open", {
+					url,
+					...(opts.window === undefined ? {} : { workspace_window: opts.window }),
+					...(opts.active === undefined ? {} : { workspace_active: opts.active }),
+				});
+			};
+			workspace.nav = async (tab, url) => {
+				if (typeof tab !== "string" || tab.length === 0) throw new TypeError("workspace.nav() expects a tab id");
+				if (typeof url !== "string" || url.length === 0) throw new TypeError("workspace.nav() expects a URL");
+				return await call("nav", { tab, url });
+			};
+			workspace.focus = async tab => {
+				if (tab !== undefined && (typeof tab !== "string" || tab.length === 0)) {
+					throw new TypeError("workspace.focus() expects a tab id");
+				}
+				return await call("focus", tab === undefined ? {} : { tab });
+			};
+			workspace.close = async options => {
+				if (typeof options === "string") return await call("close", { tab: options });
+				const opts = validateOptions("workspace.close", options);
+				if (opts.all !== true && (typeof opts.tab !== "string" || opts.tab.length === 0)) {
+					throw new TypeError("workspace.close() expects a tab id or { all: true }");
+				}
+				return await call("close", { ...(opts.tab === undefined ? {} : { tab: opts.tab }), all: opts.all === true });
+			};
+			return Object.freeze(workspace);
+		},
 		async close(options) {
 			await invoke("close", validateOptions("browser.close", options));
 		},

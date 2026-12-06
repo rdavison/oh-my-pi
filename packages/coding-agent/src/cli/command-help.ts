@@ -35,6 +35,11 @@ export const browserRelayHelp = {
 	description: "Install or sync the omp Chrome extension; its native host serves the browser relay",
 } satisfies CommandMetadata;
 
+/** Root help description for named browser-native workspaces rendered by real Chrome. */
+export const browserWorkspaceHelp = {
+	description: "List, read, and reconcile named browser workspaces rendered by real Chrome through the omp relay",
+} satisfies CommandMetadata;
+
 export const cleanseHelp = {
 	description: "Detect and fix project diagnostics with weighted parallel subagents",
 } satisfies CommandMetadata;

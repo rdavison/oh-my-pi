@@ -55,15 +55,13 @@ function isGroupColor(color: string): color is GroupColor {
 	return GROUP_COLORS.some(known => known === color);
 }
 
-/** Move tabs into the per-window relay group, creating or reusing it by title (relay `group` RPC). */
-export async function groupRelayTabs(
+/** Move tabs into a group by title, creating or reusing it per window. */
+async function groupTabsByTitle(
 	tabIds: number[],
 	title: string,
 	color: string,
 ): Promise<{ grouped: Record<string, number> }> {
 	if (!isGroupColor(color)) throw new Error(`unknown tab group color: ${color}`);
-	relayGroupTitle = title;
-	void chrome.storage.session.set({ ompGroupTitle: title });
 	const grouped: Record<string, number> = {};
 	for (const [windowId, ids] of await groupableByWindow(tabIds)) {
 		const existing = await chrome.tabGroups.query({ title, windowId });
@@ -84,6 +82,57 @@ export async function groupRelayTabs(
 		for (const id of ids) grouped[String(id)] = groupId;
 	}
 	return { grouped };
+}
+
+/** Move tabs into the per-window relay group, creating or reusing it by title (relay `group` RPC). */
+export async function groupRelayTabs(
+	tabIds: number[],
+	title: string,
+	color: string,
+): Promise<{ grouped: Record<string, number> }> {
+	relayGroupTitle = title;
+	void chrome.storage.session.set({ ompGroupTitle: title });
+	return await groupTabsByTitle(tabIds, title, color);
+}
+
+/** Group workspace-owned tabs without claiming the relay's own omp group title. */
+export function groupWorkspaceTabs(
+	tabIds: number[],
+	title: string,
+	color: string,
+): Promise<{ grouped: Record<string, number> }> {
+	return groupTabsByTitle(tabIds, title, color);
+}
+
+/** Every Chrome tab group whose title starts with `titlePrefix`, with its tabs. */
+export async function listWorkspaceGroups(titlePrefix: string): Promise<
+	Array<{
+		groupId: number;
+		windowId: number;
+		title: string;
+		color: string;
+		tabs: chrome.tabs.Tab[];
+	}>
+> {
+	const groups = await chrome.tabGroups.query({});
+	const out: Array<{
+		groupId: number;
+		windowId: number;
+		title: string;
+		color: string;
+		tabs: chrome.tabs.Tab[];
+	}> = [];
+	for (const group of groups) {
+		if (!group.title || !group.title.startsWith(titlePrefix)) continue;
+		out.push({
+			groupId: group.id,
+			windowId: group.windowId,
+			title: group.title,
+			color: group.color,
+			tabs: await chrome.tabs.query({ groupId: group.id }),
+		});
+	}
+	return out;
 }
 
 /** Dissolve every relay-titled group (relay disconnected). */
