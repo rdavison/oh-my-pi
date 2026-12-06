@@ -1,7 +1,11 @@
 /**
  * Tab helpers shared by the relay RPCs and the panel: wire snapshots, panel tab contexts, and tab closing/focusing.
  */
-import type { TabNavigation, TabSnapshot } from "../../../coding-agent/src/tools/browser/relay/protocol";
+import type {
+	TabNavigation,
+	TabSnapshot,
+	WorkspaceWindowBounds,
+} from "../../../coding-agent/src/tools/browser/relay/protocol";
 import type { Size, TabContext } from "../messages";
 import { ungroupRelayTab } from "./groups";
 import { pageTargetId } from "./identity";
@@ -126,4 +130,28 @@ export async function focusTab(tabId: number): Promise<void> {
 	const tab = await chrome.tabs.get(tabId);
 	await chrome.windows.update(tab.windowId, { focused: true });
 	await chrome.tabs.update(tabId, { active: true });
+}
+
+/** Create a Chrome window for a browser workspace, optionally with its first page. */
+export async function createWorkspaceWindow(
+	url: string | undefined,
+	focused: boolean | undefined,
+	bounds: WorkspaceWindowBounds,
+): Promise<{ windowId: number; tabs: chrome.tabs.Tab[] }> {
+	const created = await chrome.windows.create({
+		url: url ?? "about:blank",
+		focused: focused ?? false,
+		type: "normal",
+		...bounds,
+	});
+	if (created?.id === undefined) throw new Error("created window has no id");
+	return { windowId: created.id, tabs: await chrome.tabs.query({ windowId: created.id }) };
+}
+
+/** Move, resize, or focus a Chrome window for a browser workspace. */
+export async function updateWorkspaceWindow(
+	windowId: number,
+	update: { focused?: boolean } & WorkspaceWindowBounds,
+): Promise<void> {
+	await chrome.windows.update(windowId, update);
 }

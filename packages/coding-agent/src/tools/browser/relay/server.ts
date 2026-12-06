@@ -13,6 +13,7 @@ import { RelayBridge } from "./bridge";
 import { extensionIdForPath, installedRelayExtensionStamp } from "./extension-files";
 import { readRelayInstalls, registeredRelayExtensionIds, syncRelayInstalls } from "./installs";
 import { RELAY_RECHECK_PATH, RELAY_RESTART_PATH } from "./protocol";
+import { WorkspaceError, WorkspaceManager } from "./workspaces";
 
 /** Options for {@link startRelayServer}. */
 export interface RelayServerOptions {
@@ -25,6 +26,10 @@ export interface RelayServerOptions {
 	group?: boolean | { title: string; color: string };
 	/** Override the shared extension install registry, for isolated relays. */
 	installRegistryFile?: string;
+	/** Workspace state directory override, for isolated relays and tests. */
+	workspaceDir?: string;
+	/** Workspace manager override, for tests that do not need a live extension. */
+	workspaceManager?: WorkspaceManager;
 	log?: (message: string, data?: Record<string, unknown>) => void;
 }
 
@@ -34,6 +39,7 @@ const EXTENSION_ORIGIN = /^chrome-extension:\/\/([a-p]{32})$/;
 /** A running relay server. */
 export interface RelayServer {
 	bridge: RelayBridge;
+	workspace: WorkspaceManager;
 	port: number;
 	stop(): void;
 }
@@ -52,6 +58,91 @@ const WS_KEEPALIVE_MS = 30_000;
 /** Screenshots travel base64-encoded through both websocket legs. */
 const MAX_PAYLOAD_BYTES = 256 * 1024 * 1024;
 const DEFAULT_GROUP = { title: "omp", color: "cyan" } as const;
+
+/** Read a workspace request body as a plain object. */
+async function workspaceBody(req: Request): Promise<Record<string, unknown>> {
+	let body: unknown;
+	try {
+		body = await req.json();
+	} catch {
+		throw new WorkspaceError("workspace request body must be JSON", 400);
+	}
+	if (body === null || typeof body !== "object" || Array.isArray(body)) {
+		throw new WorkspaceError("workspace request body must be an object", 400);
+	}
+	return body as Record<string, unknown>;
+}
+
+/**
+ * `GET|POST /omp/workspaces…`: list, read, and mutate browser workspaces. The routes follow `/cdp`'s
+ * origin rule: a browser page can never reach them. A request without JSON input still works for `GET`.
+ */
+async function handleWorkspaceRequest(
+	workspace: WorkspaceManager,
+	req: Request,
+	path: string,
+	origin: string | null,
+): Promise<Response | undefined> {
+	if (path !== "/omp/workspaces" && !path.startsWith("/omp/workspaces/")) return undefined;
+	if (origin) return new Response("Forbidden", { status: 403 });
+	const segments = path.split("/").filter(Boolean);
+	try {
+		if (segments.length === 2) {
+			if (req.method !== "GET") return new Response("Method not allowed", { status: 405 });
+			return Response.json({ workspaces: await workspace.list() });
+		}
+		if (segments.length === 3) {
+			if (req.method !== "GET") return new Response("Method not allowed", { status: 405 });
+			return Response.json(await workspace.get(decodeURIComponent(segments[2])));
+		}
+		if (segments.length !== 4) return new Response("Not found", { status: 404 });
+		if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
+		const name = decodeURIComponent(segments[2]);
+		const body = await workspaceBody(req);
+		switch (segments[3]) {
+			case "sync": {
+				return Response.json(
+					await workspace.sync(name, body.state, {
+						prune: body.prune === true,
+						focus: body.focus !== false,
+					}),
+				);
+			}
+			case "open": {
+				if (typeof body.url !== "string") throw new WorkspaceError("workspace open needs a url", 400);
+				const openInput: { url: string; window?: string; active: boolean } = {
+					url: body.url,
+					active: body.active !== false,
+				};
+				if (typeof body.window === "string") openInput.window = body.window;
+				const opened = await workspace.open(name, openInput);
+				return Response.json({ ...opened.workspace, tabId: opened.tabId });
+			}
+			case "nav":
+				if (typeof body.tab !== "string" || typeof body.url !== "string") {
+					throw new WorkspaceError("workspace nav needs tab and url", 400);
+				}
+				return Response.json(await workspace.nav(name, { tab: body.tab, url: body.url }));
+			case "focus": {
+				const focusTarget: { tab?: string } = {};
+				if (typeof body.tab === "string") focusTarget.tab = body.tab;
+				return Response.json(await workspace.focus(name, focusTarget));
+			}
+			case "close": {
+				const closeTarget: { tab?: string; all: boolean } = { all: body.all === true };
+				if (typeof body.tab === "string") closeTarget.tab = body.tab;
+				return Response.json(await workspace.close(name, closeTarget));
+			}
+			default:
+				return new Response("Not found", { status: 404 });
+		}
+	} catch (error) {
+		if (error instanceof WorkspaceError) {
+			return Response.json({ error: error.message }, { status: error.status });
+		}
+		return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
+	}
+}
 
 /** True when `raw` is a URL-parseable `ws://` authority without whitespace, slashes, userinfo, fragments or controls. */
 function isWsAuthority(raw: string): boolean {
@@ -89,6 +180,12 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 			return failed.length === 0 && results.some(result => "ompVersion" in result && result.ompVersion === VERSION);
 		},
 	});
+	const workspace =
+		opts.workspaceManager ??
+		new WorkspaceManager({
+			browser: bridge,
+			...(opts.workspaceDir === undefined ? {} : { dir: opts.workspaceDir }),
+		});
 	const sockets = new Set<RelayWebSocket>();
 	const instance = crypto.randomUUID();
 	// Only macOS can hand the front app back; elsewhere the relay never reads it.
@@ -99,7 +196,7 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: opts.port,
-		fetch(req, srv): Response | undefined {
+		async fetch(req, srv): Promise<Response | undefined> {
 			const fallback = `127.0.0.1:${opts.port}`;
 			const rawHost = req.headers.get("host")?.trim();
 			const host = rawHost && isWsAuthority(rawHost) ? rawHost : fallback;
@@ -136,6 +233,8 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 				});
 				return new Response(null, { status: restarting ? 202 : 409 });
 			}
+			const workspaceResponse = await handleWorkspaceRequest(workspace, req, path, origin);
+			if (workspaceResponse) return workspaceResponse;
 			if (req.method !== "GET") return new Response("Method not allowed", { status: 405 });
 			if (path === "/json/version") {
 				if (bridge.ready)
@@ -182,6 +281,7 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 	log("relay listening", { port: opts.port });
 	return {
 		bridge,
+		workspace,
 		port: server.port!,
 		stop() {
 			clearInterval(keepalive);

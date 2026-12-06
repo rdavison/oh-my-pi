@@ -31,6 +31,8 @@ import { sameAddress } from "./navigation";
 import { resolveInitScriptSources } from "./open-options";
 import { relayEndpointsToSearch } from "./relay/discovery";
 import { isRelayOnly, type RelayKind } from "./relay/kind";
+import { callWorkspaceRelay } from "./relay/workspace-client";
+import { WorkspaceError } from "./relay/workspaces";
 import { relayExtensionNotice, resolveWslRelay } from "./relay/probe";
 import { getWslNetworkingMode } from "./relay/wsl-networking";
 import { describeTernTargets, listTernBlocks, type TernTarget, ternTargets } from "./tern/blocks";
@@ -92,7 +94,7 @@ const tabCallStepSchema = type({
 
 const browserSchema = type({
 	action: type(
-		"'open' | 'close' | 'run' | 'call' | 'act' | 'expect' | 'tabs' | 'targets' | 'chromeDialogs' | 'answerChromeDialog' | 'allowDownloads'",
+		"'open' | 'close' | 'run' | 'call' | 'act' | 'expect' | 'tabs' | 'targets' | 'chromeDialogs' | 'answerChromeDialog' | 'allowDownloads' | 'workspace'",
 	).describe("operation"),
 	"name?": type("string").describe("tab id (default 'main')"),
 	"url?": type("string").describe("url to open"),
@@ -133,6 +135,15 @@ const browserSchema = type({
 	"dialog?": type("string").describe("answerChromeDialog: the popup id browser.chromeDialogs() listed"),
 	"button?": type("string").describe("answerChromeDialog: the button to press, or 'Escape'"),
 	"origin?": type("string").describe("allowDownloads: the site (origin or URL) that may download several files"),
+	"workspace?": type("string").describe("browser workspace name"),
+	"workspace_op?": type("'list' | 'get' | 'sync' | 'open' | 'nav' | 'focus' | 'close'").describe(
+		"workspace operation: list, get, sync, open, nav, focus, or close",
+	),
+	"state?": type("unknown").describe("workspace sync: the desired state object"),
+	"tab?": type("string").describe("workspace tab id for nav, focus, or close"),
+	"workspace_window?": type("string").describe("workspace open: the window id (defaults to the active window)"),
+	"workspace_active?": type("boolean").describe("workspace open: select the new tab and bring its window forward"),
+	"prune?": type("boolean").describe("workspace sync: close workspace-group tabs the desired state no longer names"),
 });
 
 export type BrowserParams = typeof browserSchema.infer;
@@ -183,6 +194,10 @@ export function describeBrowserCall(parameters: unknown, result: AgentToolResult
 			return `answerChromeDialog(${JSON.stringify(parsed.dialog ?? "")}, ${JSON.stringify(parsed.button ?? "")})`;
 		case "allowDownloads":
 			return `allowDownloads(${JSON.stringify(parsed.origin ?? "")})`;
+		case "workspace": {
+			const operation = parsed.workspace_op ?? (parsed.workspace === undefined ? "list" : "get");
+			return `workspace ${parsed.workspace ?? ""} ${operation}`.trim();
+		}
 	}
 }
 
@@ -322,6 +337,8 @@ export async function invokeBrowser(
 				return toolResult(details).done();
 			case "allowDownloads":
 				return await allowDownloads(session, parsed, details, timeoutMs, context.signal);
+			case "workspace":
+				return await workspaceBrowser(session, parsed, details, timeoutMs, context.signal);
 			case "run":
 			case "call":
 				return await runBrowser(session, name, parsed, details, timeoutMs, context);
@@ -984,6 +1001,118 @@ async function allowDownloads(
 		if (timeoutSignal.aborted) throw new ToolError(`browser.allowDownloads() timed out after ${timeoutMs}ms`);
 		throw error;
 	}
+}
+
+/**
+ * `browser.workspace()`: list, read, or reconcile browser-native workspace state over the relay's HTTP API. The
+ * workspace owns Chrome tab groups, not Rex panes; no browser handle is acquired here.
+ */
+async function workspaceBrowser(
+	session: ToolSession,
+	params: BrowserParams,
+	details: BrowserPreludeDetails,
+	timeoutMs: number,
+	signal?: AbortSignal,
+): Promise<AgentToolResult<unknown>> {
+	const operation = params.workspace_op ?? (params.workspace === undefined ? "list" : "get");
+	if (operation !== "list" && params.workspace === undefined) {
+		throw new ToolError(`browser.workspace() ${operation} needs a workspace name`);
+	}
+	const resolved = await resolveBrowserKind({ ...params, action: "workspace", app: "relay" }, session);
+	if (resolved.kind !== "relay") {
+		throw new ToolError(
+			`browser.workspace() drives browser-native workspaces through the omp relay (app: "relay"); ${describeKind(resolved)} has no workspace store. Open Chrome with the omp extension, or pass app: "relay".`,
+		);
+	}
+	const wslRelay = automaticWslRelay(resolved, session);
+	const relay = wslRelay ? await resolveWslRelay(wslRelay, AbortSignal.timeout(timeoutMs)) : resolved;
+	details.browser = "relay";
+	const path =
+		operation === "list"
+			? "/omp/workspaces"
+			: operation === "get"
+				? `/omp/workspaces/${encodeURIComponent(params.workspace ?? "")}`
+				: `/omp/workspaces/${encodeURIComponent(params.workspace ?? "")}/${operation}`;
+	let body: Record<string, unknown> = {};
+	switch (operation) {
+		case "sync":
+			body = {
+				...(params.state === undefined ? {} : { state: params.state }),
+				prune: params.prune === true,
+			};
+			break;
+		case "open":
+			if (params.url === undefined) throw new ToolError("browser.workspace().open() needs a url");
+			body = {
+				url: params.url,
+				...(params.workspace_window === undefined ? {} : { window: params.workspace_window }),
+				active: params.workspace_active !== false,
+			};
+			break;
+		case "nav":
+			if (params.tab === undefined || params.url === undefined) {
+				throw new ToolError("browser.workspace().nav() needs a tab id and a url");
+			}
+			body = { tab: params.tab, url: params.url };
+			break;
+		case "focus":
+			body = params.tab === undefined ? {} : { tab: params.tab };
+			break;
+		case "close":
+			if (params.tab === undefined && params.all !== true) {
+				throw new ToolError("browser.workspace().close() needs a tab id or all: true");
+			}
+			body = { ...(params.tab === undefined ? {} : { tab: params.tab }), all: params.all === true };
+			break;
+	}
+	try {
+		const result = await callWorkspaceRelay(
+			relay.cdpUrl,
+			path,
+			operation === "list" || operation === "get"
+				? { signal }
+				: {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify(body),
+						signal,
+					},
+			timeoutMs,
+		);
+		details.value = result;
+		return toolResult(details)
+			.text(describeWorkspaceResult(operation, params.workspace, result))
+			.done();
+	} catch (error) {
+		if (signal?.aborted) throw error instanceof ToolAbortError ? error : new ToolAbortError();
+		if (error instanceof WorkspaceError) throw new ToolError(error.message);
+		throw error;
+	}
+}
+
+/** One-line result for a workspace call, without echoing every URL. */
+function describeWorkspaceResult(operation: string, name: string | undefined, result: unknown): string {
+	if (operation === "list") {
+		const workspaces = isRecord(result) && Array.isArray(result.workspaces) ? result.workspaces : [];
+		if (workspaces.length === 0) return "No browser workspaces.";
+		const names = workspaces.flatMap(workspace =>
+			isRecord(workspace) && typeof workspace.name === "string" ? [workspace.name] : [],
+		);
+		return `${workspaces.length} browser workspace(s): ${names.join(", ")}`;
+	}
+	const desired = isRecord(result) && isRecord(result.desired) ? result.desired : undefined;
+	const windows = desired && Array.isArray(desired.windows) ? desired.windows : [];
+	const tabs = windows.reduce(
+		(count, window) => count + (isRecord(window) && Array.isArray(window.tabs) ? window.tabs.length : 0),
+		0,
+	);
+	const observed =
+		isRecord(result) && isRecord(result.observed) && Array.isArray(result.observed.windows)
+			? result.observed.windows.length
+			: 0;
+	const missing = isRecord(result) && Array.isArray(result.missing) ? result.missing.length : 0;
+	const tabId = isRecord(result) && typeof result.tabId === "string" ? `, tab ${result.tabId}` : "";
+	return `Workspace ${JSON.stringify(name ?? "")}: ${tabs} tab(s) in ${windows.length} window(s), ${observed} window(s) open${missing > 0 ? `, ${missing} missing` : ""}${tabId}.`;
 }
 
 /** Whether `app` names a browser by URL (a CDP endpoint, or a relay's URL). */

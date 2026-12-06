@@ -120,6 +120,22 @@ selectors: CSS, or Puppeteer aria/… text/… xpath/… pierce/… label/… pl
   - `tab.route` persists until `tab.unroute` or tab close.
 - `allowed_domains`: exact hosts and `*.example.com` patterns (bare domain included); other navigation, subresource, fetch, and WebSocket requests abort.
 
+Browser workspaces (relay only):
+- `browser.workspace(name)` is durable browser-native state: a named set of Chrome windows and tabs stored in
+  `~/.omp/browser/workspaces/<name>.json`. Each window is a Chrome tab group titled `omp:ws:<name>:<window>`; no
+  terminal or Rex pane is involved. `browser.workspaces()` lists the stored workspaces.
+- Methods: `get()`, `sync(state?, {prune?})`, `open(url, {window?, active?})`, `nav(tab, url)`, `focus(tab?)`,
+  `close(tab)` / `close({all: true})`. Python takes the same names as keyword arguments.
+- `sync()` applies the stored desired state: existing Chrome tabs are adopted, missing ones are created and grouped,
+  and user navigation or a tab the user moved out of its group is respected. `sync(state)` replaces the file first;
+  `prune: true` closes workspace-group tabs the desired state no longer names.
+- `nav` is the explicit way to change a page; `sync` never rewrites a bound tab's URL under the user.
+- Workspace tabs are ordinary Chrome tabs: drive one with `browser.open({app: "relay", target: <url>})` after reading
+  its URL from `workspace.get()`. `open` returns the workspace snapshot plus the new workspace `tabId`; observed tabs
+  carry their `specId`.
+- Workspace state outlives the omp session and is shared by every agent and the person using that Chrome. A workspace
+  move or close the person makes is observed, not undone.
+
 Browser choice:
 - No `app` → the first that applies:
   1. the user's Chrome through the relay (`browser.relay` setting; `PI_BROWSER_RELAY=1`/`=0` overrides it)
