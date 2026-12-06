@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Browser workspaces: named, persistent sets of real Chrome windows and tabs kept in `~/.omp/browser/workspaces` and reconciled through the omp relay, with `browser.workspace()` and `omp browser-workspace`
+
 ### Fixed
 
 - Fixed omp crashing at startup with `no such column: frecency_at` when `agent.db` was upgraded by a pre-release 19.4.5 build

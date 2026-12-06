@@ -73,6 +73,11 @@ export const commands: CommandEntry[] = [
 		help: commandHelp.browserRelayHelp,
 	},
 	{
+		name: "browser-workspace",
+		load: () => import("./commands/browser-workspace").then(m => m.default),
+		help: commandHelp.browserWorkspaceHelp,
+	},
+	{
 		name: "cleanse",
 		load: () => import("./commands/cleanse").then(m => m.default),
 		help: commandHelp.cleanseHelp,

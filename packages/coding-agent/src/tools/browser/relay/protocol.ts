@@ -65,6 +65,23 @@ interface CdpMessage {
 	params?: Record<string, unknown>;
 }
 
+/** One Chrome tab group whose title names a browser workspace window. */
+export interface WorkspaceGroupSnapshot {
+	groupId: number;
+	windowId: number;
+	title: string;
+	color: string;
+	tabs: TabSnapshot[];
+}
+
+/** Chrome window geometry a workspace may set when it creates or updates a window. */
+export interface WorkspaceWindowBounds {
+	left?: number;
+	top?: number;
+	width?: number;
+	height?: number;
+}
+
 /** How `navigateTab` moves a tab: to `url`, through its history, or by reloading it. */
 export type TabNavigation = "goto" | "back" | "forward" | "reload";
 
@@ -75,9 +92,16 @@ export type RelayRpcRequest =
 	| { op: "detach"; tabId: number }
 	| ({ op: "send"; clearForeignFrames?: boolean } & CdpMessage)
 	/** `active: false` opens the tab without selecting it; absent keeps Chrome's default (selected). */
-	| { op: "createTab"; url: string; active?: boolean }
+	| { op: "createTab"; url: string; active?: boolean; windowId?: number }
+	| ({ op: "createWindow"; url?: string; focused?: boolean } & WorkspaceWindowBounds)
+	| ({ op: "updateWindow"; windowId: number; focused?: boolean } & WorkspaceWindowBounds)
+	| { op: "removeWindow"; windowId: number }
 	| { op: "removeTab"; tabId: number }
 	| { op: "activateTab"; tabId: number }
+	/** Groups workspace-owned tabs under a title without claiming the relay's own omp group. */
+	| { op: "groupWorkspace"; tabIds: number[]; title: string; color: string }
+	/** Chrome's tab groups whose titles start with `titlePrefix`, with their tabs (workspace discovery). */
+	| { op: "workspaceGroups"; titlePrefix: string }
 	/**
 	 * Navigate a tab with Chrome's tab API, no debugger needed (Chrome keeps it out of PDF viewers and other
 	 * extensions' pages); answers `{ tab: TabSnapshot }` once the tab finished loading, or after `timeoutMs` as it is.

@@ -941,6 +941,11 @@ export function getBrowserRelayDir(): string {
 	return dirs.rootSubdir("browser-relay", "data");
 }
 
+/** Get the browser workspace state directory (~/.omp/browser/workspaces). */
+export function getBrowserWorkspacesDir(): string {
+	return dirs.rootSubdir(path.join("browser", "workspaces"), "data");
+}
+
 /** Get the install registry shared by every omp profile and browser. */
 export function getBrowserRelayInstallRegistryFile(): string {
 	return dirs.baseRootSubdir(path.join("browser-relay", "installs.json"));
