@@ -4,10 +4,11 @@
  * `timeline` picker of the branch's turns.
  *
  * The selected turn's side preview holds its whole text and each inner block
- * (fenced code, quotes, links, commands, tool output) as sections the current
- * action can pick. Select/activate highlights a turn with blocks; use Blocks
- * to browse them or Copy/Select/Enter to accept the whole turn. A turn without
- * blocks activates immediately. When descended, ↑/↓ move between blocks, ← or
+ * (the prose between them, fenced code, quotes, links, commands, tool output)
+ * as sections the current action can pick. Select/activate highlights a turn
+ * with blocks; use Blocks to browse them or Copy/Select/Enter to accept the
+ * whole turn. A turn without blocks activates immediately. When descended,
+ * ↑/↓ move between blocks, ← or
  * ⎋ back; ⏎ picks the focused block; `o` opens a link block. Long sessions
  * replay only their tail until ↑ walks past it (or `a`).
  *
@@ -73,6 +74,7 @@ export interface Target {
 
 interface MarkdownToken {
 	type: string;
+	raw?: string;
 	text?: string;
 	lang?: string;
 	href?: string;
@@ -176,29 +178,73 @@ function toolResultText(entry: TranscriptEntryLike): string {
 	return textContent(message.content as never, "\n").trim();
 }
 
-/** Fenced code, quotes and http(s) links of markdown, in document order. */
+/** A prose, fenced-code or quote run of markdown source. */
+type MarkdownSegment =
+	| { readonly kind: "text"; readonly text: string }
+	| { readonly kind: "code"; readonly text: string; readonly language?: string }
+	| { readonly kind: "quote"; readonly text: string };
+
+/**
+ * Split one markdown source block (a list's raw) into prose, fenced code and
+ * quotes, in document order: the fences and `>` runs are cut out of the text
+ * between them, so a list keeps its bullets and surrounding prose.
+ */
+function splitMarkdown(raw: string): MarkdownSegment[] {
+	const lines = raw.split("\n");
+	const segments: MarkdownSegment[] = [];
+	let prose: string[] = [];
+	const flush = (): void => {
+		const text = prose.join("\n").trim();
+		prose = [];
+		if (text) segments.push({ kind: "text", text });
+	};
+	for (let at = 0; at < lines.length; at++) {
+		const line = lines[at]!;
+		const fence = /^([ \t]*)(`{3,}|~{3,})(.*)$/.exec(line);
+		if (fence) {
+			const indent = fence[1]!.length;
+			const marker = fence[2]!;
+			const body: string[] = [];
+			let end = at + 1;
+			for (; end < lines.length; end++) {
+				const close = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(lines[end]!);
+				if (close && close[1]![0] === marker[0] && close[1]!.length >= marker.length) break;
+				const content = lines[end]!;
+				body.push(content.slice(Math.min(indent, content.length - content.trimStart().length)));
+			}
+			flush();
+			const language = fence[3]!.trim();
+			segments.push({ kind: "code", text: body.join("\n"), language: language || undefined });
+			at = end;
+			continue;
+		}
+		const quote = /^[ \t]*>(.*)$/.exec(line);
+		if (quote) {
+			const body: string[] = [];
+			let end = at;
+			for (; end < lines.length; end++) {
+				const quoted = /^[ \t]*>(.*)$/.exec(lines[end]!);
+				if (!quoted) break;
+				body.push(quoted[1]!.startsWith(" ") ? quoted[1]!.slice(1) : quoted[1]!);
+			}
+			flush();
+			segments.push({ kind: "quote", text: body.join("\n").replace(/\n+$/, "") });
+			at = end - 1;
+			continue;
+		}
+		prose.push(line);
+	}
+	flush();
+	return segments;
+}
+
+/** Prose, fenced code, quotes and http(s) links of markdown, with the text between them, in document order. */
 function markdownBlocks(text: string, entry: TranscriptEntryLike): CopyBlock[] {
 	const blocks: CopyBlock[] = [];
 	const links: CopyBlock[] = [];
 	const seen = new Set<string>();
-	const walk = (tokens: readonly MarkdownToken[] | undefined, top: boolean): void => {
+	const collectLinks = (tokens: readonly MarkdownToken[] | undefined): void => {
 		for (const token of tokens ?? []) {
-			if (top && token.type === "code" && token.codeBlockStyle !== "indented") {
-				const lang = (token.lang ?? "").trim();
-				blocks.push({
-					label: lang ? `${lang} code` : "code",
-					content: token.text ?? "",
-					entry,
-					kind: "code",
-					language: lang || undefined,
-				});
-				continue;
-			}
-			if (top && token.type === "blockquote") {
-				blocks.push({ label: "quote", content: (token.text ?? "").replace(/\n+$/, ""), entry, kind: "quote" });
-				walk(token.tokens, false);
-				continue;
-			}
 			if (token.type === "link" && token.href && /^https?:\/\//i.test(token.href) && !seen.has(token.href)) {
 				seen.add(token.href);
 				const label = (token.text ?? "").replace(/\s+/g, " ").trim() || token.href;
@@ -209,12 +255,57 @@ function markdownBlocks(text: string, entry: TranscriptEntryLike): CopyBlock[] {
 					href: token.href,
 				});
 			}
-			if (token.type === "list") walk(token.items, top);
-			else if (token.type === "list_item") walk(token.tokens, top);
-			else walk(token.tokens, false);
+			collectLinks(token.type === "list" ? token.items : token.tokens);
 		}
 	};
-	walk(lexMarkdown(text) as unknown as MarkdownToken[], true);
+	const tokens = lexMarkdown(text) as unknown as MarkdownToken[];
+	collectLinks(tokens);
+
+	let prose = "";
+	const flush = (): void => {
+		const content = prose.trim();
+		prose = "";
+		if (content) blocks.push({ label: "text", content, entry, kind: "text" });
+	};
+	const pushSegments = (segments: readonly MarkdownSegment[]): void => {
+		for (const segment of segments) {
+			if (segment.kind === "text") {
+				blocks.push({ label: "text", content: segment.text, entry, kind: "text" });
+			} else if (segment.kind === "code") {
+				blocks.push({
+					label: segment.language ? `${segment.language} code` : "code",
+					content: segment.text,
+					entry,
+					kind: "code",
+					language: segment.language,
+				});
+			} else {
+				blocks.push({ label: "quote", content: segment.text, entry, kind: "quote" });
+			}
+		}
+	};
+	for (const token of tokens ?? []) {
+		if (token.type === "code" && token.codeBlockStyle !== "indented") {
+			flush();
+			const lang = (token.lang ?? "").trim();
+			blocks.push({
+				label: lang ? `${lang} code` : "code",
+				content: token.text ?? "",
+				entry,
+				kind: "code",
+				language: lang || undefined,
+			});
+		} else if (token.type === "blockquote") {
+			flush();
+			blocks.push({ label: "quote", content: (token.text ?? "").replace(/\n+$/, ""), entry, kind: "quote" });
+		} else if (token.type === "list") {
+			flush();
+			pushSegments(splitMarkdown(token.raw ?? ""));
+		} else {
+			prose += token.raw ?? "";
+		}
+	}
+	flush();
 	return [...blocks, ...links];
 }
 
@@ -386,7 +477,7 @@ function blockPickerItem(target: Target, block: CopyBlock, index: number): TspPi
 
 function blockBody(block: CopyBlock): JSXNode {
 	if (block.href) return <text spans={[{ t: block.href, s: "link" }]} wrap="char" href={block.href} />;
-	if (block.kind === "quote") return <md text={block.content} />;
+	if (block.kind === "text" || block.kind === "quote") return <md text={block.content} />;
 	const lines = block.content.split("\n");
 	if (lines.length <= PREVIEW_BLOCK_LINES) return <code text={block.content} lang={block.language} wrap={true} />;
 	return (
@@ -401,9 +492,10 @@ function blockBody(block: CopyBlock): JSXNode {
 function terminalBlockBody(block: CopyBlock): JSXNode {
 	if (block.href) return <text text={block.href} truncate="end" />;
 	const lines = block.content.split("\n");
+	const body = lines.slice(0, TERMINAL_BLOCK_LINES).join("\n");
 	return (
 		<>
-			<code text={lines.slice(0, TERMINAL_BLOCK_LINES).join("\n")} lang={block.language} wrap={true} />
+			{block.kind === "text" ? <md text={body} /> : <code text={body} lang={block.language} wrap={true} />}
 			{lines.length > TERMINAL_BLOCK_LINES && (
 				<text spans={[{ t: `… +${lines.length - TERMINAL_BLOCK_LINES} more lines`, s: "dim" }]} />
 			)}
@@ -654,7 +746,10 @@ export function CopySelector(props: CopySelectorProps): JSXNode {
 		const whole = targetCopy(current, blocks);
 		if (whole.content.trim())
 			out.push(previewSection("whole", "Whole message", turnPreview(current, whole.content), false, onAction));
-		blocks.forEach((block, index) => out.push(blockSection(block, index)));
+		blocks.forEach((block, index) => {
+			// The whole-message section already carries the prose; block mode lists it on its own.
+			if (block.kind !== "text") out.push(blockSection(block, index));
+		});
 		return out;
 	};
 

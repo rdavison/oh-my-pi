@@ -1,7 +1,8 @@
 /**
  * Contract tests for the transcript-based `/copy` picker: Enter copies the
- * outlined turn's text, Right descends into its inner blocks (fenced code,
- * commands, tool output) and Enter copies the outlined block verbatim,
+ * outlined turn's text, Right descends into its inner blocks (the prose
+ * between them, fenced code, commands, tool output) and Enter copies the
+ * outlined block verbatim,
  * Left/Esc ascend before Esc cancels, and turns without prose fall back to
  * their blocks.
  */
@@ -200,9 +201,11 @@ describe("copy selector", () => {
 		const quote = "quoted first line\nquoted second line";
 		const entries = bashTurn([text(`${ASSISTANT_TEXT}\n> ${quote.replace("\n", "\n> ")}`)]);
 		const [, assistant, toolResult] = entries;
-		const { picks, sources } = pickWith(entries, ["right", ...Array(4).fill(["enter", "down"]).flat(), "enter"]);
+		const { picks, sources } = pickWith(entries, ["right", ...Array(6).fill(["enter", "down"]).flat(), "enter"]);
 		const blocks = [
+			{ content: "Here is the fix:", label: "text", entry: assistant, kind: "text" },
 			{ content: CODE, label: "ts code", entry: assistant, language: "ts", kind: "code" },
+			{ content: `Done. See [the PR](${LINK}).`, label: "text", entry: assistant, kind: "text" },
 			{ content: quote, label: "quote", entry: assistant, kind: "quote" },
 			{ content: LINK, label: LINK_LABEL, entry: assistant, href: LINK },
 			{ content: "bun test", label: "bash command", entry: assistant, language: "bash", kind: "command" },
@@ -211,6 +214,35 @@ describe("copy selector", () => {
 		expect(picks).toEqual(blocks.map(({ content, label }) => ({ content, label })));
 		const received: unknown[] = sources;
 		expect(received).toEqual(blocks.map(block => ({ entry: block.entry, block })));
+	});
+
+	it("keeps the prose between blocks visible in the descended block view", () => {
+		const term = mountOverlay(() => CopySelector({ entries: bashTurn(), onPick() {}, onCancel() {} }), {
+			columns: 100,
+			rows: 40,
+		});
+		try {
+			term.press("right");
+			const screen = term.screen().join("\n");
+			expect(screen).toContain("Here is the fix:");
+			expect(screen).toContain("Done. See");
+		} finally {
+			term.dispose();
+		}
+	});
+
+	it("keeps list prose and a fenced code block inside a list as separate blocks", () => {
+		const listText = "- first\n- second";
+		const entries = bashTurn([text(`Intro\n\n${listText}\n\n  \`\`\`ts\n  const x = 1;\n  \`\`\`\n\n- after`)]);
+		const { picks } = pickWith(entries, ["right", ...Array(5).fill(["enter", "down"]).flat(), "enter"]);
+		expect(picks).toEqual([
+			{ content: "Intro", label: "text" },
+			{ content: listText, label: "text" },
+			{ content: "const x = 1;", label: "ts code" },
+			{ content: "- after", label: "text" },
+			{ content: "bun test", label: "bash command" },
+			{ content: "12 pass", label: "bash result" },
+		]);
 	});
 
 	it("folds grouped reads into the assistant turn so Enter copies the yield", () => {
@@ -241,11 +273,11 @@ describe("copy selector", () => {
 				["task-1", "task", TASK_RESULT],
 			],
 		);
-		// Blocks: the reply's own fence, then the task result. The write's result is
-		// a placeholder the transcript never draws, so it must not surface either.
+		// Blocks: the reply's own prose, its fence, then the task result. The write's
+		// result is a placeholder the transcript never draws, so it must not surface either.
 		expect(pickWith(entries, ["right", "enter", "down", "enter", "left", "enter"]).picks).toEqual([
+			{ content: "DEVX-1468 status:\n\nnongprod branch created.", label: "text" },
 			{ content: REPLY_FENCE, label: "sh code" },
-			{ content: TASK_RESULT, label: "task result" },
 			{ content: REPLY_TEXT, label: "assistant message" },
 		]);
 	});
@@ -275,8 +307,10 @@ describe("copy selector", () => {
 	});
 
 	it("lists the turn's links as blocks after code; Enter copies the URL, o opens it", () => {
-		// Blocks: ts code, link, bash command, bash result; o on a non-link block is ignored.
-		const { picks, opens } = pickWith(bashTurn(), ["right", "down", "enter", "o", "down", "o"], { open: true });
+		// Blocks: text, ts code, text, link, bash command, bash result; o on a non-link block is ignored.
+		const { picks, opens } = pickWith(bashTurn(), ["right", "down", "down", "down", "enter", "o", "down", "o"], {
+			open: true,
+		});
 		expect(picks).toEqual([{ content: LINK, label: LINK_LABEL }]);
 		expect(opens).toEqual([{ content: LINK, label: LINK_LABEL }]);
 		expect(pickWith(bashTurn(), ["right", "down", "o"]).picks).toEqual([]);
