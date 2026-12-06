@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
 import { CollabController } from "@oh-my-pi/pi-coding-agent/collab/controller";
+import { interactiveCollabContext } from "@oh-my-pi/pi-coding-agent/collab/context";
 import { CollabHost } from "@oh-my-pi/pi-coding-agent/collab/host";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { InteractiveModeContext } from "@oh-my-pi/pi-coding-agent/modes/types";
@@ -59,11 +60,15 @@ async function collab(input: string, collabHost?: Host) {
 		settings: Settings.isolated({ "collab.relayUrl": "wss://relay.example.com" }),
 		session: { registerSessionChangeCallback: () => () => {} },
 		sessionManager: { getSessionId: () => "sess-qrcode", onPersistenceNotice: () => () => {} },
-		statusLine: { setCollabStatus: () => {}, invalidate: () => {} },
+		statusLine: {
+			setCollabStatus: () => {},
+			invalidate: () => {},
+			facts: () => ({ context: { tokens: 0, window: 0, percent: null } }),
+		},
 		collabHost: undefined,
 	});
 	// `/collab` starts rooms through the controller, which builds a real CollabHost.
-	h.ctx.collabController = new CollabController(h.ctx);
+	h.ctx.collabController = new CollabController(interactiveCollabContext(h.ctx));
 	if (collabHost) {
 		mockStartedHostLinks(collabHost);
 		await h.ctx.collabController.start({ access: collabHost.access });

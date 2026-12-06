@@ -8,6 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, spyOn, vi } from "bun:test";
 import * as fsp from "node:fs/promises";
+import { interactiveCollabContext } from "@oh-my-pi/pi-coding-agent/collab/context";
 import { CollabGuestLink } from "@oh-my-pi/pi-coding-agent/collab/guest";
 import { CollabHost } from "@oh-my-pi/pi-coding-agent/collab/host";
 import { COLLAB_PROTO, type CollabFrame } from "@oh-my-pi/pi-coding-agent/collab/protocol";
@@ -453,7 +454,7 @@ describe("guest ask host reconnect", () => {
 describe("guest ask room ownership", () => {
 	it.each(["next question", "custom answer"])("does not mirror a %s to a successor room", async followup => {
 		const { ctx, host, controller, guest } = await openAsk();
-		const successor = new CollabHost(ctx);
+		const successor = new CollabHost(interactiveCollabContext(ctx));
 		defer(() => successor.stop("test done"));
 		const abort = new AbortController();
 		defer(() => abort.abort());

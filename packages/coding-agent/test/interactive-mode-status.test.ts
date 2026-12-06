@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { interactiveCollabContext } from "@oh-my-pi/pi-coding-agent/collab/context";
 import { CollabGuestLink } from "@oh-my-pi/pi-coding-agent/collab/guest";
 import { CollabHost } from "@oh-my-pi/pi-coding-agent/collab/host";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -98,7 +99,7 @@ describe("InteractiveMode.showStatus", () => {
 
 	test("a collab host replaces its reconnecting notice when the relay recovers", async () => {
 		const { ctx } = createHarness();
-		const host = new CollabHost(ctx);
+		const host = new CollabHost(interactiveCollabContext(ctx));
 		const relay = installInMemoryRelay();
 		try {
 			const probe = instrumentRelay(relay, { throttle: false });
@@ -139,7 +140,7 @@ describe("InteractiveMode.showStatus", () => {
 		guestCtx.setCollabGuest = guest => {
 			Object.assign(guestCtx, { collabGuest: guest });
 		};
-		const host = new CollabHost(hostCtx);
+		const host = new CollabHost(interactiveCollabContext(hostCtx));
 		const guest = new CollabGuestLink(guestCtx);
 		const relay = installInMemoryRelay();
 		const connect = spyOn(relay, "connect");

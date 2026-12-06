@@ -24,7 +24,7 @@ import * as registry from "@oh-my-pi/pi-coding-agent/collab/registry";
 import { CollabSocket } from "@oh-my-pi/pi-coding-agent/collab/relay-client";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { InteractiveModeContext } from "@oh-my-pi/pi-coding-agent/modes/types";
+import type { CollabHostContext } from "@oh-my-pi/pi-coding-agent/collab/context";
 import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
@@ -57,7 +57,7 @@ interface HostState {
 	tornDown: PromiseWithResolvers<void>;
 }
 
-function makeHostContext(): { ctx: InteractiveModeContext; state: HostState } {
+function makeHostContext(): { ctx: CollabHostContext; state: HostState } {
 	const state: HostState = {
 		sessionId: `sess-${crypto.randomUUID()}`,
 		isStreaming: false,
@@ -93,10 +93,8 @@ function makeHostContext(): { ctx: InteractiveModeContext; state: HostState } {
 				state.prompts.push(String(message.content));
 			},
 		},
-		statusLine: {
-			setCollabStatus: (status: unknown) => {
-				if (status === null) state.tornDown.resolve();
-			},
+		setCollabStatus: (status: unknown) => {
+			if (status === null) state.tornDown.resolve();
 		},
 		showStatus: (message: string) => state.showStatus.push(message),
 	});
@@ -141,7 +139,7 @@ function hostSocket(): FakeWebSocket {
 	return socket;
 }
 
-async function start(ctx: InteractiveModeContext, options?: CollabHostOptions): Promise<CollabHost> {
+async function start(ctx: CollabHostContext, options?: CollabHostOptions): Promise<CollabHost> {
 	host = new CollabHost(ctx, options);
 	await host.start(RELAY_URL, WEB_URL);
 	return host;

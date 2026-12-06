@@ -3,6 +3,7 @@
  * InteractiveModeContext stubs, a raw wire-speaking guest, a scripted host
  * socket driving a real CollabGuestLink, and deferred cleanup.
  */
+import { type CollabHostContext, interactiveCollabContext } from "@oh-my-pi/pi-coding-agent/collab/context";
 import { generateRoomKey, importRoomKey } from "@oh-my-pi/pi-coding-agent/collab/crypto";
 import { CollabGuestLink } from "@oh-my-pi/pi-coding-agent/collab/guest";
 import { CollabHost, type CollabHostOptions } from "@oh-my-pi/pi-coding-agent/collab/host";
@@ -74,7 +75,7 @@ export function sessionHeader(id: string, cwd = "/tmp"): SessionSnapshot["header
 export function hostContext(
 	over: object = {},
 	snapshot: SessionSnapshot = { header: sessionHeader("sess-test"), entries: [] },
-): InteractiveModeContext {
+): CollabHostContext & InteractiveModeContext {
 	const ctx: Record<string, unknown> = {
 		settings: Settings.isolated(),
 		sessionManager: {
@@ -96,12 +97,15 @@ export function hostContext(
 			abort: resolved,
 		},
 		eventBus: undefined,
+		contextUsage: () => ({ tokens: 0, window: 0 }),
+		setCollabStatus: noop,
 		statusLine: { setCollabStatus: noop, setAwaitingAnswer: noop, facts },
 		showStatus: noop,
+		updatePendingMessagesDisplay: noop,
 		collabHost: undefined,
 	};
 	layer(ctx, over);
-	return ctx as unknown as InteractiveModeContext;
+	return ctx as unknown as CollabHostContext & InteractiveModeContext;
 }
 
 /** The members CollabGuestLink's join/apply/leave paths read; every UI seam is inert. */
@@ -164,14 +168,15 @@ export function guestContext(over: object = {}): InteractiveModeContext {
 
 /** Start a real host on `ctx`, install it as `ctx.collabHost`, and stop it at cleanup. */
 export async function startHost(
-	ctx: InteractiveModeContext,
+	ctx: CollabHostContext | InteractiveModeContext,
 	options?: CollabHostOptions,
 	relayUrl = RELAY_URL,
 ): Promise<CollabHost> {
-	const host = new CollabHost(ctx, options);
+	const hostCtx = "contextUsage" in ctx ? ctx : interactiveCollabContext(ctx);
+	const host = new CollabHost(hostCtx, options);
 	defer(() => host.stop("test done"));
 	await host.start(relayUrl);
-	ctx.collabHost = host;
+	hostCtx.collabHost = host;
 	return host;
 }
 

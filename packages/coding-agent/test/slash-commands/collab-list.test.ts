@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
 import { CollabController } from "@oh-my-pi/pi-coding-agent/collab/controller";
+import { interactiveCollabContext } from "@oh-my-pi/pi-coding-agent/collab/context";
 import type { CollabHostSnapshot } from "@oh-my-pi/pi-coding-agent/collab/registry";
 import * as registry from "@oh-my-pi/pi-coding-agent/collab/registry";
 import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
@@ -38,7 +39,7 @@ async function collab(hosts: CollabHostSnapshot[] | Error, input = "/collab list
 	if (hosts instanceof Error) listSpy.mockRejectedValue(hosts);
 	else listSpy.mockResolvedValue(hosts);
 	const h = tuiSlash({ settings: { get: () => "" } });
-	h.ctx.collabController = new CollabController(h.ctx);
+	h.ctx.collabController = new CollabController(interactiveCollabContext(h.ctx));
 	expect(await h.run(input)).toBe(true);
 	const last = (mock: typeof h.showStatus) => Bun.stripANSI(String(mock.mock.calls.at(-1)?.[0] ?? ""));
 	return { ...h, listSpy, status: last(h.showStatus), error: last(h.showError) };

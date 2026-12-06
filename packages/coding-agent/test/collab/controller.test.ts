@@ -31,6 +31,7 @@ import { CfgProtocolHandler } from "@oh-my-pi/pi-coding-agent/internal-urls/cfg-
 import { parseInternalUrl } from "@oh-my-pi/pi-coding-agent/internal-urls/parse";
 import { runRootCommand } from "@oh-my-pi/pi-coding-agent/main";
 import { InteractiveMode } from "@oh-my-pi/pi-coding-agent/modes/interactive-mode";
+import type { InteractiveModeContext } from "@oh-my-pi/pi-coding-agent/modes/types";
 import {
 	cfgMarketplaceAutoUpdate,
 	cfgStartupChangelogMode,
@@ -132,10 +133,8 @@ function makeControllerContext(over: { autoStart?: "off" | "view" | "control"; r
 			},
 		},
 		composer: { setText: () => {}, clearDraft: () => {} },
-		statusLine: {
-			setCollabStatus: (status: unknown) => {
-				if (status === null) state.tornDown.shift()?.();
-			},
+		setCollabStatus: (status: unknown) => {
+			if (status === null) state.tornDown.shift()?.();
 		},
 		showStatus: (message: string) => {
 			state.showStatus.push(message);
@@ -460,15 +459,14 @@ describe("interactive collaboration startup", () => {
 		const localFile = testSession.sessionManager.getSessionFile();
 		const remote = await startRemote();
 		const render = InteractiveMode.prototype.renderInitialMessages;
-		spyOn(InteractiveMode.prototype, "renderInitialMessages").mockImplementation(async function (
-			this: InteractiveMode,
-			options,
-		) {
-			if (this.sessionManager.getHeader()?.parentSession === remote.sessionId) {
-				throw new Error("dedicated replica rendering failed");
-			}
-			await render.call(this, options);
-		});
+		spyOn(InteractiveMode.prototype, "renderInitialMessages").mockImplementation(
+			async function (this: InteractiveMode, options) {
+				if (this.sessionManager.getHeader()?.parentSession === remote.sessionId) {
+					throw new Error("dedicated replica rendering failed");
+				}
+				await render.call(this, options);
+			},
+		);
 		spyOn(InteractiveMode.prototype, "getUserInput").mockImplementation(async function (this: InteractiveMode) {
 			mode = this;
 			await this.collabController.idle();
@@ -500,23 +498,23 @@ describe("interactive collaboration startup", () => {
 				};
 				return stopShell.call(this);
 			});
-			spyOn(InteractiveMode.prototype, "initHooksAndCustomTools").mockImplementation(async function (
-				this: InteractiveMode,
-			) {
-				mode = this;
-				// Ordinary init still installs the host before invoking startup hooks.
-				earlyHost = this.collabHost!;
-				await this.collabController.idle();
-				expect(await hosts()).toMatchObject([{ access: "view" }]);
-				if (failurePoint === "cleanup rejection") {
-					const stop = earlyHost.stop.bind(earlyHost);
-					spyOn(earlyHost, "stop").mockImplementation(async reason => {
-						await stop(reason);
-						throw new Error("injected cleanup failure");
-					});
-				}
-				if (failurePoint !== "replay") throw startupFailure;
-			});
+			spyOn(InteractiveMode.prototype, "initHooksAndCustomTools").mockImplementation(
+				async function (this: InteractiveMode) {
+					mode = this;
+					// Ordinary init still installs the host before invoking startup hooks.
+					earlyHost = this.collabHost!;
+					await this.collabController.idle();
+					expect(await hosts()).toMatchObject([{ access: "view" }]);
+					if (failurePoint === "cleanup rejection") {
+						const stop = earlyHost.stop.bind(earlyHost);
+						spyOn(earlyHost, "stop").mockImplementation(async reason => {
+							await stop(reason);
+							throw new Error("injected cleanup failure");
+						});
+					}
+					if (failurePoint !== "replay") throw startupFailure;
+				},
+			);
 			if (failurePoint === "replay") {
 				spyOn(InteractiveMode.prototype, "renderInitialMessages").mockRejectedValue(startupFailure);
 			}
@@ -654,14 +652,12 @@ describe("interactive collaboration startup", () => {
 		const guest = new CollabGuestLink(local);
 		let transport: CollabSocket | undefined;
 		const send = CollabSocket.prototype.send;
-		const capture = spyOn(CollabSocket.prototype, "send").mockImplementation(function (
-			this: CollabSocket,
-			frame,
-			peer,
-		) {
-			if (typeof frame !== "string" && frame.t === "hello") transport = this;
-			return send.call(this, frame, peer);
-		});
+		const capture = spyOn(CollabSocket.prototype, "send").mockImplementation(
+			function (this: CollabSocket, frame, peer) {
+				if (typeof frame !== "string" && frame.t === "hello") transport = this;
+				return send.call(this, frame, peer);
+			},
+		);
 		await guest.join(remote.link);
 		capture.mockRestore();
 		const render = holdNext(local, "renderInitialMessages");
@@ -764,7 +760,7 @@ describe("CollabController", () => {
 		const transition = holdTransition(state);
 		controller.autoStart();
 		await transition.waiting;
-		Object.assign(ctx, { collabGuest: new CollabGuestLink(ctx) });
+		Object.assign(ctx, { collabGuest: new CollabGuestLink(ctx as unknown as InteractiveModeContext) });
 		transition.release();
 		await controller.idle();
 		expect(ctx.collabHost).toBeUndefined();
@@ -891,7 +887,7 @@ describe("CollabController", () => {
 			switchSession(state, "cancelled-session");
 			// The old room left the public slot while its goodbye drains and the replacement queues behind it.
 			expect(ctx.collabHost).toBeUndefined();
-			const stopping = executeBuiltinSlashCommand(command, { ctx });
+			const stopping = executeBuiltinSlashCommand(command, { ctx: ctx as unknown as InteractiveModeContext });
 			release();
 			transition.release();
 			expect(await stopping).toBe(true);
@@ -978,7 +974,7 @@ describe("CollabController", () => {
 		const { ctx, state, controller } = await autoStarted("view");
 		const failure = new Error("teardown UI failed");
 		const failTeardown = () =>
-			spyOn(ctx.statusLine, "setCollabStatus").mockImplementationOnce(() => {
+			spyOn(ctx, "setCollabStatus").mockImplementationOnce(() => {
 				throw failure;
 			});
 		failTeardown();
