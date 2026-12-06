@@ -1,7 +1,7 @@
 import * as os from "node:os";
 
 /**
- * Ported from rexweb's local services dashboard (`dashboard/server.ts`).
+ * Local service discovery for the Local servers dashboard.
  * omp services are discovered from their `__omp_worker_shell_process` roots;
  * ports come from lsof, so child servers such as `bun run dev` are included.
  */
@@ -144,7 +144,6 @@ function endpointFor(name: string, ports: PortEntry[]): { url?: string; open: bo
 	const port = ports[0]?.port;
 	if (port === undefined) return { open: false };
 	if (name.startsWith("collab-relay")) return { url: `ws://127.0.0.1:${port}`, open: false };
-	if (name === "rexweb-dashboard") return { url: `http://127.0.0.1:${port}/`, open: true };
 	if (name === "collab-session-registry") return { url: `http://127.0.0.1:${port}/sessions`, open: true };
 	if (name === "utils-web") return { url: `http://127.0.0.1:${port}/local-servers`, open: true };
 	return { url: `http://localhost:${port}`, open: true };
@@ -173,7 +172,7 @@ export async function loadDashboard(config: DiscoveryConfig): Promise<Dashboard>
 		errors.push("Could not read the process table.");
 	}
 
-	// Roots: omp service launchers, the collab relay, and the former rexweb dashboard.
+	// Roots: omp service launchers and the collab relay.
 	const roots = new Map<string, { name: string; kind: ServiceKind; pids: Set<number>; commands: Set<string> }>();
 	const addRoot = (key: string, name: string, kind: ServiceKind, pid: number, command: string): void => {
 		const existing = roots.get(key) ?? { name, kind, pids: new Set<number>(), commands: new Set<string>() };
@@ -196,15 +195,6 @@ export async function loadDashboard(config: DiscoveryConfig): Promise<Dashboard>
 				process.command,
 			);
 			continue;
-		}
-		if (process.command.includes("rexweb-dashboard")) {
-			addRoot(
-				`host:rexweb-dashboard:${process.pid}`,
-				"rexweb-dashboard",
-				"host service",
-				process.pid,
-				process.command,
-			);
 		}
 	}
 
@@ -242,9 +232,8 @@ export async function loadDashboard(config: DiscoveryConfig): Promise<Dashboard>
 		}),
 	);
 
-	// This site is a host service, like the rexweb dashboard it replaces. When it
-	// was started by omp the root scan already found it, so only add the row if
-	// discovery missed it.
+	// This site is a host service. When it was started by omp the root scan
+	// already found it, so only add the row if discovery missed it.
 	if (!rows.some(row => row.name === config.name)) {
 		rows.push({
 			name: config.name,
