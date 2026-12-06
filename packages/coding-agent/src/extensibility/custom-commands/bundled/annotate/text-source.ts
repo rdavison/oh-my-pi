@@ -60,7 +60,7 @@ export interface SessionPick extends CopyPickSource {
 }
 
 function sourceKind(selection: SessionPick): TextReviewSource["kind"] {
-	if (selection.block?.kind) return selection.block.kind;
+	if (selection.block?.kind) return selection.block.kind === "text" ? "message" : selection.block.kind;
 	switch (transcriptEntryMessage(selection.entry)?.role) {
 		case "toolResult":
 			return "code";
